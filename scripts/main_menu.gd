@@ -17,6 +17,9 @@ var button = preload("res://assets/prefabs/UI/LevelCard.tscn")
 @onready var sorted: Array
 var searchTerm = ""
 var current_page: String = "main"
+@onready var pin_button = $Main/SearchBar/PinToggle
+var can_search_pinned = false
+
 
 @export var menu_avatar: CharacterAvatarMesh
 @export var body_parts: Dictionary[ColorPickerButton, String]
@@ -24,6 +27,7 @@ var current_page: String = "main"
 @onready var context_menu: PopupMenu = $ContextMenu
 var pinned_levels: Array = []
 var context_level_path: String = ""
+var current_focus
 
 func _ready():
 	# -- Level Handlers -- #
@@ -41,6 +45,8 @@ func _ready():
 		picker.color_changed.connect(func(c): _send_color_to_player(part_name, c))
 		picker.color = GameManager.data.body_colors.get(part_name, Color.WHITE)
 	
+	# -- Pin toggle stuff -- #
+	pin_button.add_theme_stylebox_override("pressed", pin_button.get_theme_stylebox("hover"))
 	# -- Grab input for search -- #
 	if search != null:
 		search.draw_control_chars = false
@@ -100,11 +106,43 @@ func clear_selected_level():
 	title.text = "Select a level"
 	desc.text = ""
 
+func format_playtime(total_seconds: float) -> String:
+	var seconds := int(total_seconds) % 60
+	var minutes := int(total_seconds / 60) % 60
+	var hours := int(total_seconds / 3600) % 24
+	var days := int(total_seconds / 86400)
+	
+	var result = ""
+	
+
+	if days > 0:
+		result += "%dd " % days
+	if hours > 0 or days > 0:
+		result += "%dh " % hours
+	if minutes > 0 or hours > 0 or days > 0:
+		result += "%dm " % minutes
+		
+	# Always show seconds at the end
+	result += "%ds" % seconds
+	
+	return result
+
 func select_level(path: String, obby_name, difficulty, creator):
 	GameManager.currentLevel = path
-	title.text = "Selected: %s" % [obby_name]
-	desc.text = "Tier: %s\nBy: %s\n\nHit enter to play" % [difficulty, creator]
-
+	# lvl info
+	
+	var lvl_name = obby_name 
+	var lvl_time = GameManager.leveldata.level_playtime.get(GameManager.currentLevel, 0.0)
+	var lvl_attempts = GameManager.leveldata.level_attempts.get(GameManager.currentLevel, 0)
+	var formatted_time = format_playtime(lvl_time)
+	
+	title.text = "Selected: %s" % [lvl_name]
+	desc.text = "Tier: %s\nBy: %s\n\nLevel Playtime: %s\nLevel Attempts: %d\n\nHit enter to play" % [
+		difficulty, 
+		creator, 
+		formatted_time,
+		lvl_attempts
+	]
 ## Loads all levels in the folder and then adds it to the level list
 func load_all_levels():
 	
@@ -126,13 +164,14 @@ func load_all_levels():
 		var difficulty = level.get("Difficulty", "Unknown")
 		var creator = level.get("Creator", "Unknown Creator")
 
-		var buttonthing = button.instantiate()
+		var buttonthing: Button = button.instantiate()
 		var is_pinned = i in pinned_levels
 		buttonthing.text = ("📌 " if is_pinned else "") + obby_name
+		buttonthing.set_meta("pinned", is_pinned)
 		buttonthing.set_meta("level_path", i)
 		
 		list.add_child(buttonthing)
-		
+
 		buttonthing.pressed.connect(func():
 			select_level(i, obby_name, difficulty, creator)
 		)
@@ -175,28 +214,35 @@ func search_for_string_that_contains(str: String, arr: Array, orig: String = str
 		print("Couldn't be found")
 		return arr[0]
 
-
+func _clear_search():
+	clear_selected_level()
+	if search != null:
+		search.text = ""
+	searchTerm = ""
+	sort_levels()
+	if search != null:
+		search.release_focus()
 
 func _input(event: InputEvent) -> void:
-	if event is InputEventKey:
+	if event is InputEventKey and current_page == "main":
 		if search != null and !event.is_action_pressed("Escape"):
 			search.grab_focus()
 		
+		if event.is_action_pressed("Pin Search"):
+			pin_button.button_pressed = !can_search_pinned
+
 		if event.is_action_pressed("Escape"):
-			clear_selected_level()
-			if search != null:
-				search.text = ""
-			searchTerm = ""
-			sort_levels()
-			if search != null:
-				search.release_focus()
+			_clear_search()
 			
 		if event.is_action_pressed("Enter"):
+			if current_page != "main":
+				return
 			if GameManager.currentLevel == "":
 				var level_files = fetch_levels()
 				var button: Button = list.get_child(0)
 				print(list.get_child(0).text)
-				var selected_level_path = search_for_string_that_contains(button.text, level_files)
+				button.add_theme_stylebox_override("normal", button.get_theme_stylebox("hover"))
+				var selected_level_path = _get_path_for_button(button)
 				print(selected_level_path)
 				var loaded_level = load_level(selected_level_path)
 				
@@ -224,12 +270,13 @@ func sort_levels():
 				var path_b = _get_path_for_button(b)
 				var pin_a = path_a in pinned_levels
 				var pin_b = path_b in pinned_levels
-				
-				if pin_a != pin_b:
-					return pin_a
-				
-				if pin_a and pin_b:
-					return pinned_levels.find(path_a) < pinned_levels.find(path_b)
+				if can_search_pinned:
+					if pin_a != pin_b:
+						return pin_a
+					
+					if pin_a and pin_b:
+						return a.text.substr(1).to_lower().similarity(searchTerm.to_lower()) > b.text.substr(1).to_lower().similarity(searchTerm.to_lower())
+						# return pinned_levels.find(path_a) < pinned_levels.find(path_b)
 				
 				var is_a = searchTerm.to_lower() in a.text.to_lower()
 				var is_b = searchTerm.to_lower() in b.text.to_lower()
@@ -246,7 +293,7 @@ func sort_levels():
 				var path_b = _get_path_for_button(b)
 				var pin_a = path_a in pinned_levels
 				var pin_b = path_b in pinned_levels
-				
+
 				if pin_a != pin_b:
 					return pin_a
 				
@@ -268,6 +315,7 @@ func sort_levels():
 				var pin_a = path_a in pinned_levels
 				var pin_b = path_b in pinned_levels
 				
+
 				if pin_a != pin_b:
 					return pin_a
 				
@@ -381,6 +429,9 @@ func _on_return_to_main_pressed() -> void:
 	GameManager.set_sliders_enabled(false)
 	cam.global_position = Main.global_position
 	
+	if search != null:
+		search.grab_focus()
+	
 	if DiscordRPCManager != null:
 		DiscordRPCManager.menu()
 
@@ -409,3 +460,7 @@ func _on_search_bar_text_changed(text) -> void:
 	else:
 		searchTerm = text
 	sort_levels()
+
+func _on_pin_toggle_toggled(toggled_on: bool) -> void:
+	can_search_pinned = not can_search_pinned
+	_clear_search()
